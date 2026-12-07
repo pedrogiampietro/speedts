@@ -37,6 +37,7 @@ type OutageRecord = {
 };
 
 type MuteDuration = "hour" | "day" | "permanent";
+type Theme = "dark" | "light";
 
 const fallbackVoices = [
   { name: "Voz padrão do navegador", lang: "pt-BR", voiceURI: "" },
@@ -125,6 +126,7 @@ export default function Home() {
   const [connectionState, setConnectionState] = useState<"disconnected" | "connecting" | "connected" | "reconnecting" | "error">("disconnected");
   const [connectionError, setConnectionError] = useState("");
   const [connectionWarning, setConnectionWarning] = useState("");
+  const [theme, setTheme] = useState<Theme>("dark");
   const [panel, setPanel] = useState<Panel>("voice");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -181,6 +183,7 @@ export default function Home() {
         const saved = window.localStorage.getItem("twitchvoice-settings");
         if (saved) {
           const stored = JSON.parse(saved) as Record<string, unknown>;
+          if (stored.theme === "dark" || stored.theme === "light") setTheme(stored.theme);
           if (typeof stored.muted === "boolean") setMuted(stored.muted);
           if (typeof stored.ignoreBots === "boolean") setIgnoreBots(stored.ignoreBots);
           if (typeof stored.maxQueue === "number") setMaxQueue(Math.max(1, Math.min(99, stored.maxQueue)));
@@ -263,6 +266,7 @@ export default function Home() {
     const selectedVoice = availableVoices.find((item) => item.voiceURI === voice);
     window.localStorage.setItem("twitchvoice-settings", JSON.stringify({
       muted,
+      theme,
       ignoreBots,
       maxQueue,
       template,
@@ -285,7 +289,7 @@ export default function Home() {
       autoScroll,
       queuePaused,
     }));
-  }, [availableVoices, autoScroll, blockedUsers, blockedWords, duplicateWindow, ignoreBots, ignoreCommands, ignoreEmojiOnly, ignoreLinks, ignoreRepeated, maxQueue, muteDuration, muted, pitch, queuePaused, rate, removeEmojis, settingsLoaded, temporaryMutedUsers, template, voice, volume]);
+  }, [availableVoices, autoScroll, blockedUsers, blockedWords, duplicateWindow, ignoreBots, ignoreCommands, ignoreEmojiOnly, ignoreLinks, ignoreRepeated, maxQueue, muteDuration, muted, pitch, queuePaused, rate, removeEmojis, settingsLoaded, temporaryMutedUsers, template, theme, voice, volume]);
 
   const refreshQueueMetrics = useCallback(() => {
     const queued = [
@@ -670,6 +674,7 @@ export default function Home() {
     const selectedVoice = availableVoices.find((item) => item.voiceURI === voice);
     const settings = {
       muted,
+      theme,
       ignoreBots,
       maxQueue,
       template,
@@ -750,6 +755,7 @@ export default function Home() {
       }
 
       setMuted(stored.muted as boolean);
+      if (stored.theme === "dark" || stored.theme === "light") setTheme(stored.theme);
       setIgnoreBots(stored.ignoreBots as boolean);
       setIgnoreCommands(stored.ignoreCommands as boolean);
       setRemoveEmojis(stored.removeEmojis as boolean);
@@ -779,7 +785,7 @@ export default function Home() {
   }
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-theme={theme}>
       <header className="topbar">
         <a className="brand" href="#" aria-label="TwitchVoice início"><span className="brand-mark">◉</span><span>Twitch<span>Voice</span></span></a>
         <div className="connect-form">
@@ -787,6 +793,16 @@ export default function Home() {
           <button className="primary-button" onClick={connect}><span>▶</span> {connected ? "Reconectar" : "Conectar"}</button>
         </div>
         <div className={`connection-status ${connectionState === "connected" ? "is-connected" : ""}`} title={connectionError}><span className="status-dot" />{statusText}</div>
+        <button
+          className="theme-toggle"
+          type="button"
+          aria-label={`Ativar tema ${theme === "dark" ? "claro" : "escuro"}`}
+          aria-pressed={theme === "light"}
+          onClick={() => setTheme((current) => current === "dark" ? "light" : "dark")}
+        >
+          <span aria-hidden="true">{theme === "dark" ? "☀" : "☾"}</span>
+          {theme === "dark" ? "Tema claro" : "Tema escuro"}
+        </button>
       </header>
 
       <main className="main-content">
