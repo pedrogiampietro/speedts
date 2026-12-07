@@ -34,6 +34,31 @@ button { cursor: pointer; }
 .overlay-message.event { border-style: double; border-color: #64dbc588; }
 .overlay-message small { display: block; margin-top: 5px; color: #777785; font: 8px "DM Mono", monospace; text-transform: uppercase; letter-spacing: .8px; }
 .overlay-queue { align-self: flex-start; margin-top: 8px; color: #c4a8f5; font: 9px "DM Mono", monospace; }
+.chat-toolbar { align-items: center; gap: 8px; }
+.queue-controls { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.queue-action { border: 1px solid #3c3c48; border-radius: 4px; background: #1b1b25; color: #c4a8f5; padding: 5px 8px; font-size: 10px; }
+.queue-action:disabled { cursor: default; opacity: .45; }
+.connection-warning { margin: -8px 23px 16px; border: 1px solid #70572e; border-radius: 6px; background: #292116; color: #f0cf8b; padding: 10px 12px; font-size: 11px; line-height: 1.5; }
+.speech-failed { display: block; margin-top: 5px; color: #f0a2b2; font-size: 10px; }
+.overlay-warning { align-self: flex-start; max-width: min(760px, 90vw); margin-top: 10px; border: 1px solid #70572e; border-radius: 6px; background: #292116e8; color: #f0cf8b; padding: 9px 12px; font: 10px/1.5 "DM Sans", sans-serif; }
+.overlay-retry { display: block; margin-top: 7px; border: 1px solid #70572e; border-radius: 4px; background: #292116; color: #f0cf8b; padding: 4px 7px; font-size: 10px; }
+.overlay-retry:hover { background: #3a2b19; }
+.overlay-retry-all { align-self: flex-start; margin-top: 10px; border: 1px solid #70572e; border-radius: 5px; background: #292116e8; color: #f0cf8b; padding: 7px 10px; font: 10px "DM Sans", sans-serif; }
+.message-actions { display: flex; align-items: center; gap: 3px; }
+.mute-user-button { border: 1px solid #3c3c48; border-radius: 4px; background: transparent; color: #898998; padding: 5px 7px; font-size: 10px; }
+.mute-user-button:hover { border-color: #70572e; color: #f0cf8b; }
+.speech-skipped { display: block; margin-top: 5px; color: #898998; font-size: 10px; }
+.queue-warning { margin: 0 24px 10px; border: 1px solid #70572e; border-radius: 6px; background: #292116; color: #f0cf8b; padding: 8px 10px; font-size: 10px; }
+.outage-history { margin: 0 23px 12px; color: #aaa9b8; font-size: 10px; }
+.outage-history summary { cursor: pointer; color: #c4a8f5; }
+.outage-history ul { margin: 7px 0 0; padding-left: 18px; line-height: 1.7; }
+.muted-user-list { margin: 10px 0 17px; border: 1px solid #30303c; border-radius: 5px; background: #191923; }
+.muted-user-list > div { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 7px 8px; border-bottom: 1px solid #292936; color: #aaa9b8; font-size: 10px; }
+.muted-user-list > div:last-child { border-bottom: 0; }
+.muted-user-list button { border: 0; background: transparent; color: #c4a8f5; font-size: 10px; }
+.settings-transfer { display: grid; gap: 7px; margin-top: 14px; }
+.settings-transfer .secondary-button { width: 100%; }
+.settings-transfer small { color: #898998; font-size: 10px; line-height: 1.4; }
 @keyframes overlay-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 
 .pg-shell { min-height: 100vh; background: radial-gradient(circle at 82% 8%, #26203b 0, transparent 24%), #0c0c11; }

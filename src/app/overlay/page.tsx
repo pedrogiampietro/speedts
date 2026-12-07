@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { isEmojiOnly, splitSpeechText, stripEmojis } from "../speech-utils";
 
-type ReadStatus = "pending" | "reading" | "read";
+type ReadStatus = "pending" | "reading" | "read" | "failed";
 
 type OverlayMessage = {
   id: string;
@@ -20,6 +21,11 @@ type QueueItem = {
   settings: OverlaySettings;
 };
 
+type TemporaryMute = {
+  user: string;
+  expiresAt: number;
+};
+
 type OverlaySettings = {
   muted: boolean;
   template: string;
@@ -30,9 +36,15 @@ type OverlaySettings = {
   voiceName: string;
   voiceLang: string;
   blockedUsers: string[];
+  temporaryMutedUsers: TemporaryMute[];
   blockedWords: string[];
   ignoreCommands: boolean;
   duplicateWindow: number;
+  removeEmojis: boolean;
+  ignoreLinks: boolean;
+  ignoreRepeated: boolean;
+  ignoreEmojiOnly: boolean;
+  queuePaused: boolean;
 };
 
 type QueueStats = {
@@ -53,9 +65,15 @@ const defaultSettings: OverlaySettings = {
   voiceName: "",
   voiceLang: "pt-BR",
   blockedUsers: [],
+  temporaryMutedUsers: [],
   blockedWords: [],
   ignoreCommands: true,
   duplicateWindow: 8,
+  removeEmojis: true,
+  ignoreLinks: false,
+  ignoreRepeated: false,
+  ignoreEmojiOnly: true,
+  queuePaused: false,
 };
 
 const QUEUE_STORAGE_KEY = "twitchvoice-pending-queue";
@@ -79,7 +97,37 @@ function loadBrowserVoices(): Promise<SpeechSynthesisVoice[]> {
   });
 }
 
-async function speak(text: string, settings: OverlaySettings): Promise<void> {
+function storedListSetting(value: unknown): string[] {
+  if (typeof value === "string") return listSetting(value);
+  if (Array.isArray(value)) {
+    return value.filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function storedTemporaryMutes(value: unknown): TemporaryMute[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is TemporaryMute =>
+    item !== null
+    && typeof item === "object"
+    && typeof item.user === "string"
+    && typeof item.expiresAt === "number"
+    && item.expiresAt > Date.now()
+  ).map((item) => ({ ...item, user: item.user.toLowerCase() }));
+}
+
+function parseQueryTemporaryMutes(value: string | null): TemporaryMute[] {
+  if (!value) return [];
+  try {
+    return storedTemporaryMutes(JSON.parse(value));
+  } catch {
+    return [];
+  }
+}
+
+async function speakChunk(text: string, settings: OverlaySettings): Promise<void> {
   if (settings.voiceURI.startsWith("azure:")) {
     const response = await fetch("/api/tts", {
       method: "POST",
@@ -129,19 +177,24 @@ async function speak(text: string, settings: OverlaySettings): Promise<void> {
   });
 }
 
-function sanitizeForSpeech(text: string): string | null {
+async function speak(text: string, settings: OverlaySettings): Promise<void> {
+  for (const chunk of splitSpeechText(text)) {
+    await speakChunk(chunk, settings);
+  }
+}
+
+function sanitizeForSpeech(text: string, removeEmojis: boolean): string | null {
   const withoutUrls = text.replace(/(?:https?:\/\/|www\.)\S+/gi, " ");
-  const withoutEmojis = withoutUrls
-    .replace(/[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D]/gu, " ")
+  const cleanedText = (removeEmojis ? stripEmojis(withoutUrls) : withoutUrls)
     .replace(/\s+/g, " ")
     .trim();
-  if (!withoutEmojis || /^(?:https?:\/\/|www\.)/i.test(withoutEmojis)) return null;
-  const compact = withoutEmojis.replace(/[\s\W_]+/gu, "").toLowerCase();
+  if (!cleanedText || /^(?:https?:\/\/|www\.)/i.test(cleanedText)) return null;
+  const compact = cleanedText.replace(/[\s\W_]+/gu, "").toLowerCase();
   if (compact.length >= 10) {
     if (/(.)\1{7,}/u.test(compact)) return null;
     if (/(.{2,4})\1{4,}/u.test(compact)) return null;
   }
-  return withoutEmojis;
+  return cleanedText;
 }
 
 function parseTag(line: string, name: string): string {
@@ -169,6 +222,8 @@ export default function OverlayPage() {
   const [messages, setMessages] = useState<OverlayMessage[]>([]);
   const [connected, setConnected] = useState(false);
   const [connectionLabel, setConnectionLabel] = useState("CONECTANDO...");
+  const [connectionWarning, setConnectionWarning] = useState("");
+  const [failedCount, setFailedCount] = useState(0);
   const [stats, setStats] = useState<QueueStats>(() =>
     readStoredJson(STATS_STORAGE_KEY, { received: 0, ignored: 0, queued: 0, read: 0, failed: 0 })
   );
@@ -176,12 +231,13 @@ export default function OverlayPage() {
 
   const settingsRef = useRef<OverlaySettings>(defaultSettings);
   const speechQueue = useRef<QueueItem[]>([]);
+  const failedQueue = useRef<QueueItem[]>([]);
   const speaking = useRef(false);
   const mounted = useRef(true);
   const processRef = useRef<() => void>(() => undefined);
-  const retryTimer = useRef<number | null>(null);
   const reconnectTimer = useRef<number | null>(null);
   const reconnectAttempt = useRef(0);
+  const hasConnected = useRef(false);
   const socketRef = useRef<WebSocket | null>(null);
   const statsRef = useRef(stats);
   const recentMessages = useRef<Map<string, number>>(new Map());
@@ -215,7 +271,7 @@ export default function OverlayPage() {
   }
 
   function processSpeechQueue() {
-    if (!mounted.current || speaking.current || speechQueue.current.length === 0) return;
+    if (!mounted.current || settingsRef.current.queuePaused || speaking.current || speechQueue.current.length === 0) return;
     const next = speechQueue.current.shift();
     if (!next) return;
 
@@ -236,16 +292,47 @@ export default function OverlayPage() {
       }));
     }).catch(() => {
       if (!mounted.current) return;
-      speechQueue.current.unshift(next);
-      updateStats({ failed: 1 });
+      failedQueue.current.push(next);
+      setFailedCount((count) => count + 1);
+      setMessages((current) => current.map((message) =>
+        message.id === next.id ? { ...message, status: "failed" } : message
+      ));
+      updateStats({ failed: 1, queued: -1 });
     }).finally(() => {
       if (!mounted.current) return;
       speaking.current = false;
       persistPendingQueue();
-      if (speechQueue.current.length > 0) {
-        retryTimer.current = window.setTimeout(() => processRef.current(), 1500);
-      }
+      processRef.current();
     });
+  }
+
+  function retryFailedMessage(messageId: string) {
+    const failedIndex = failedQueue.current.findIndex((item) => item.id === messageId);
+    if (failedIndex < 0) return;
+    const [item] = failedQueue.current.splice(failedIndex, 1);
+    speechQueue.current.push(item);
+    setFailedCount((count) => Math.max(0, count - 1));
+    setMessages((current) => current.map((message) =>
+      message.id === messageId ? { ...message, status: "pending" } : message
+    ));
+    updateStats({ queued: 1 });
+    persistPendingQueue();
+    processRef.current();
+  }
+
+  function retryAllFailedMessages() {
+    const failed = failedQueue.current.splice(0);
+    if (failed.length === 0) return;
+    speechQueue.current.push(...failed);
+    setFailedCount(0);
+    setMessages((current) => current.map((message) =>
+      failed.some((item) => item.id === message.id)
+        ? { ...message, status: "pending" }
+        : message
+    ));
+    updateStats({ queued: failed.length });
+    persistPendingQueue();
+    processRef.current();
   }
 
   useEffect(() => {
@@ -257,18 +344,28 @@ export default function OverlayPage() {
       const params = new URLSearchParams(window.location.search);
       try {
         const stored = saved ? JSON.parse(saved) : {};
+        const wasQueuePaused = settingsRef.current.queuePaused;
+        const queryBlockedUsers = listSetting(params.get("blockedUsers"));
+        const queryBlockedWords = listSetting(params.get("blockedWords"));
+        const urlTemporaryMutes = parseQueryTemporaryMutes(params.get("temporaryMutedUsers"));
         settingsRef.current = {
           ...defaultSettings,
           ...stored,
           blockedUsers: [
             ...defaultSettings.blockedUsers,
-            ...listSetting(params.get("blockedUsers")),
-            ...(Array.isArray(stored.blockedUsers) ? stored.blockedUsers : []),
+            ...queryBlockedUsers,
+            ...storedListSetting(stored.blockedUsers),
           ],
+          temporaryMutedUsers: [
+            ...storedTemporaryMutes(stored.temporaryMutedUsers),
+            ...urlTemporaryMutes,
+          ].filter((item, index, entries) =>
+            entries.findIndex((entry) => entry.user === item.user) === index
+          ),
           blockedWords: [
             ...defaultSettings.blockedWords,
-            ...listSetting(params.get("blockedWords")),
-            ...(Array.isArray(stored.blockedWords) ? stored.blockedWords : []),
+            ...queryBlockedWords,
+            ...storedListSetting(stored.blockedWords),
           ],
           ignoreCommands: params.has("ignoreCommands")
             ? params.get("ignoreCommands") === "true"
@@ -276,6 +373,21 @@ export default function OverlayPage() {
           duplicateWindow: params.has("duplicateWindow")
             ? Number(params.get("duplicateWindow")) || defaultSettings.duplicateWindow
             : stored.duplicateWindow ?? defaultSettings.duplicateWindow,
+          removeEmojis: params.has("removeEmojis")
+            ? params.get("removeEmojis") === "true"
+            : stored.removeEmojis ?? defaultSettings.removeEmojis,
+          ignoreLinks: params.has("ignoreLinks")
+            ? params.get("ignoreLinks") === "true"
+            : stored.ignoreLinks ?? defaultSettings.ignoreLinks,
+          ignoreRepeated: params.has("ignoreRepeated")
+            ? params.get("ignoreRepeated") === "true"
+            : stored.ignoreRepeated ?? defaultSettings.ignoreRepeated,
+          ignoreEmojiOnly: params.has("ignoreEmojiOnly")
+            ? params.get("ignoreEmojiOnly") === "true"
+            : stored.ignoreEmojiOnly ?? defaultSettings.ignoreEmojiOnly,
+          queuePaused: typeof stored.queuePaused === "boolean"
+            ? stored.queuePaused
+            : defaultSettings.queuePaused,
           ...(params.has("muted") ? { muted: params.get("muted") === "true" } : {}),
           ...(params.has("template") ? { template: params.get("template") || defaultSettings.template } : {}),
           ...(params.has("rate") ? { rate: Number(params.get("rate")) || defaultSettings.rate } : {}),
@@ -285,6 +397,7 @@ export default function OverlayPage() {
           ...(params.has("voiceName") ? { voiceName: params.get("voiceName") || "" } : {}),
           ...(params.has("voiceLang") ? { voiceLang: params.get("voiceLang") || defaultSettings.voiceLang } : {}),
         };
+        if (wasQueuePaused && !settingsRef.current.queuePaused) processRef.current();
       } catch {
         settingsRef.current = defaultSettings;
       }
@@ -296,7 +409,7 @@ export default function OverlayPage() {
 
     const queryChannel = new URLSearchParams(window.location.search).get("channel")
       ?.toLowerCase().replace(/^#/, "").replace(/[^a-z0-9_]/g, "");
-    if (!queryChannel) return;
+    if (!queryChannel) return () => window.removeEventListener("storage", loadSettings);
 
     const pendingStored = readStoredJson<Array<{ id: string; text: string; settings: OverlaySettings }>>(
       QUEUE_STORAGE_KEY,
@@ -329,8 +442,14 @@ export default function OverlayPage() {
       const normalizedUser = user.toLowerCase();
       const normalizedText = text.toLowerCase();
       if (settings.blockedUsers.includes(normalizedUser)) return true;
+      if (settings.temporaryMutedUsers.some((item) =>
+        item.user === normalizedUser && item.expiresAt > Date.now()
+      )) return true;
       if (settings.blockedWords.some((word) => normalizedText.includes(word))) return true;
-      if (settings.ignoreCommands && normalizedText.startsWith("!")) return true;
+      if (settings.ignoreCommands && (normalizedText.startsWith("!") || normalizedText.startsWith("/"))) return true;
+      if (settings.ignoreLinks && /(?:https?:\/\/|www\.)\S+/i.test(text)) return true;
+      if (settings.ignoreEmojiOnly && isEmojiOnly(text)) return true;
+      if (!settings.ignoreRepeated) return false;
       const now = Date.now();
       const key = `${normalizedUser}:${normalizedText}`;
       const last = recentMessages.current.get(key);
@@ -366,6 +485,7 @@ export default function OverlayPage() {
 
       socket.addEventListener("open", () => {
         reconnectAttempt.current = 0;
+        hasConnected.current = true;
         socket?.send("CAP REQ :twitch.tv/tags twitch.tv/commands\r\n");
         socket?.send("PASS SCHMOOPIIE\r\n");
         socket?.send(`NICK justinfan${Math.floor(Math.random() * 900000 + 100000)}\r\n`);
@@ -391,7 +511,7 @@ export default function OverlayPage() {
               updateStats({ ignored: 1 });
               return;
             }
-            const speechText = sanitizeForSpeech(text);
+            const speechText = sanitizeForSpeech(text, settingsRef.current.removeEmojis);
             if (!speechText) {
               updateStats({ ignored: 1 });
               return;
@@ -445,6 +565,9 @@ export default function OverlayPage() {
         if (!mounted.current) return;
         setConnected(false);
         setConnectionLabel("RECONECTANDO...");
+        if (hasConnected.current) {
+          setConnectionWarning("A conexão caiu. Mensagens enviadas durante a interrupção podem ter sido perdidas; o Twitch não fornece histórico retroativo desse período.");
+        }
         reconnectAttempt.current += 1;
         const delay = Math.min(30000, 1000 * 2 ** Math.min(reconnectAttempt.current - 1, 5));
         reconnectTimer.current = window.setTimeout(connect, delay);
@@ -460,7 +583,6 @@ export default function OverlayPage() {
     return () => {
       mounted.current = false;
       window.removeEventListener("storage", loadSettings);
-      if (retryTimer.current !== null) window.clearTimeout(retryTimer.current);
       if (reconnectTimer.current !== null) window.clearTimeout(reconnectTimer.current);
       socket?.close();
       persistPendingQueue();
@@ -491,7 +613,12 @@ export default function OverlayPage() {
           >
             <strong style={{ color: message.color }}>{message.user}</strong>
             <span>{message.text}</span>
-            <small>{message.status === "read" ? "lida" : message.status === "reading" ? "lendo" : "pendente"}</small>
+            <small>{message.status === "read" ? "lida" : message.status === "reading" ? "lendo" : message.status === "failed" ? "falha" : "pendente"}</small>
+            {message.status === "failed" && (
+              <button className="overlay-retry" onClick={() => retryFailedMessage(message.id)}>
+                Tentar novamente
+              </button>
+            )}
           </article>
         ))}
       </div>
@@ -501,6 +628,12 @@ export default function OverlayPage() {
       <div className={`overlay-status ${connected ? "connected" : ""}`}>
         <span /> {connectionLabel}
       </div>
+      {connectionWarning && <div className="overlay-warning" role="status">{connectionWarning}</div>}
+      {failedCount > 0 && (
+        <button className="overlay-retry-all" onClick={retryAllFailedMessages}>
+          Repetir falhas ({failedCount})
+        </button>
+      )}
     </main>
   );
 }
